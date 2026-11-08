@@ -241,6 +241,22 @@ aws events put-targets \
   --endpoint-url $AWS_ENDPOINT_URL
 ```
 
+## Kinesis Targets
+
+A matching rule can put the event on a Kinesis stream. `KinesisParameters.PartitionKeyPath` is a JSON path read from the original event, before `Input`, `InputPath`, or `InputTransformer` replace the record body. The body is that transformed payload as UTF-8 bytes. A target without `KinesisParameters` uses the event `id` as the partition key. `ListTargetsByRule` returns the path. An `AWS::Events::Rule` target keeps `KinesisParameters` the same way `PutTargets` does.
+
+```
+aws events put-targets \
+  --rule order-placed-rule \
+  --targets '[{
+    "Id": "orders-stream",
+    "Arn": "arn:aws:kinesis:us-east-1:000000000000:stream/orders",
+    "InputPath": "$.detail",
+    "KinesisParameters": {"PartitionKeyPath": "$.detail.id"}
+  }]' \
+  --endpoint-url $AWS_ENDPOINT_URL
+```
+
 ## Step Functions Targets
 
 A matching rule can start an unqualified Step Functions state machine ARN. The target supports the
@@ -457,7 +473,7 @@ aws events put-targets \
 - A retry uses the target's current definition, so `PutTargets` changes apply to pending retries, and a target removed with `RemoveTargets` stops being retried.
 - An accepted asynchronous Lambda invocation counts as delivered. A later function error is handled by Lambda's own retry and destination settings, not by the rule.
 - Pending retries are kept in memory and are dropped by an emulator reset or restart.
-- An `AWS::Events::Rule` target in a CloudFormation template keeps its `RetryPolicy`, `DeadLetterConfig`, `RoleArn`, `EcsParameters` and `AppSyncParameters`, which reach the rule as `PutTargets` would set them. A value of another type than the resource schema declares for them fails the rule before it is created, with the message CloudFormation gives.
+- An `AWS::Events::Rule` target in a CloudFormation template keeps its `RetryPolicy`, `DeadLetterConfig`, `RoleArn`, `EcsParameters`, `AppSyncParameters` and `KinesisParameters`, which reach the rule as `PutTargets` would set them. A value of another type than the resource schema declares for them fails the rule before it is created, with the message CloudFormation gives.
 
 ## Event Bus Policies under IAM Enforcement
 

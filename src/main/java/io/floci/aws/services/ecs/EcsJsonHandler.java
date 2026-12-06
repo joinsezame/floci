@@ -255,7 +255,9 @@ public class EcsJsonHandler {
 
     private Response handleUpdateCluster(JsonNode req, String region) {
         String clusterId = JsonNodes.asText(req.path("cluster"));
-        List<ClusterSetting> settings = parseClusterSettings(req.path("settings"));
+        // A request that leaves settings out keeps the cluster's settings.
+        List<ClusterSetting> settings = req.has("settings")
+                ? parseClusterSettings(req.path("settings")) : null;
         EcsCluster cluster = service.updateCluster(clusterId, settings,
                 parseRawObject(req.path("configuration")),
                 parseRawObject(req.path("serviceConnectDefaults")), region);

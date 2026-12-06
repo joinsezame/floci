@@ -34,6 +34,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 import java.util.function.IntConsumer;
 import java.util.function.IntPredicate;
 
@@ -112,6 +113,11 @@ public class TlsProxyServer {
     }
     private NetClient client;
     private volatile ServerNameRouting serverNameRouting;
+    /**
+     * Who answers TLS on every port the proxy holds, by server name, after the port's own sharer.
+     * CloudFront serves each distribution's certificate for its alternate domain names this way.
+     */
+    private final List<Function<String, Integer>> serverNameHandoffs = new CopyOnWriteArrayList<>();
     private final Map<BackendConnection, Pin> pins = new ConcurrentHashMap<>();
     private final ClientHelloDeadline clientHelloDeadline;
     private final TlsHostnameContributor.ConfigLookup configLookup;
@@ -168,6 +174,16 @@ public class TlsProxyServer {
         serverNameRouting = new ServerNameRouting(claimsServerNames, route);
     }
 
+    /** Shares every port the proxy holds with another TLS server, for the names it claims. */
+    public void shareTlsByServerName(Function<String, Integer> backendForServerName) {
+        serverNameHandoffs.add(backendForServerName);
+    }
+
+    /** Stops sharing by server name. */
+    public void unshareTlsByServerName(Function<String, Integer> backendForServerName) {
+        serverNameHandoffs.remove(backendForServerName);
+    }
+
     /** Returns the route selected from the ClientHello for this loopback connection, or null. */
     public PinnedRoute pinnedRoute(int backendPort, SocketAddress peer) {
         Pin pin = pins.get(new BackendConnection(backendPort, peer));
@@ -220,9 +236,7 @@ public class TlsProxyServer {
 
         NetworkExposureGuard.requireConsent(host, config.security());
 
-        if (config.tls().awsHttpsPort() > 0 && config.tls().awsHttpsPort() != config.port()) {
-            configureEndpointNames();
-        }
+        configureEndpointNames();
         client = vertx.createNetClient();
 
         for (int port : listenPorts()) {
@@ -374,7 +388,7 @@ public class TlsProxyServer {
 
             frontSocket.handler(chunk -> {
                 buffer.appendBuffer(chunk);
-                if (route != null && TlsClientHello.needsMore(buffer)) {
+                if ((route != null || !serverNameHandoffs.isEmpty()) && TlsClientHello.needsMore(buffer)) {
                     // One deadline from the first partial chunk, never extended: a client that
                     // stalls or trickles its ClientHello is served by Floci rather than held open.
                     if (helloDeadline.get() == -1) {
@@ -400,17 +414,31 @@ public class TlsProxyServer {
     }
 
     private ServerNameTarget serverNameTarget(int listenPort, ServerNameRoute route, Buffer buffer) {
-        String serverName = route == null ? null : TlsClientHello.serverName(buffer);
+        String serverName = (route == null && serverNameHandoffs.isEmpty())
+                ? null : TlsClientHello.serverName(buffer);
         if (serverName == null || endpointHosts.contains(serverName)) {
             return null;
         }
         boolean allowAliases = endpointSuffixes.stream().noneMatch(suffix -> DomainNames.isWithin(serverName, suffix));
-        try {
-            return route.resolve(listenPort, serverName, allowAliases);
-        } catch (RuntimeException failure) {
-            LOG.warnv(failure, "TLS proxy: routing server name {0} failed; Floci serves it", serverName);
-            return null;
+        if (route != null) {
+            try {
+                ServerNameTarget target = route.resolve(listenPort, serverName, allowAliases);
+                if (target != null) {
+                    return target;
+                }
+            } catch (RuntimeException failure) {
+                LOG.warnv(failure, "TLS proxy: routing server name {0} failed; Floci serves it", serverName);
+            }
         }
+        if (allowAliases) {
+            for (int i = 0; i < serverNameHandoffs.size(); i++) {
+                Integer port = serverNameHandoffs.get(i).apply(serverName);
+                if (port != null) {
+                    return new ServerNameTarget(port, null);
+                }
+            }
+        }
+        return null;
     }
 
     private void pipeToBackend(NetSocket frontSocket, Buffer buffer, int port, ServerNameTarget target) {
@@ -418,7 +446,7 @@ public class TlsProxyServer {
         client.connect(port, "127.0.0.1").onComplete(ar -> {
             if (ar.succeeded()) {
                 NetSocket backSocket = ar.result();
-                if (target != null) {
+                if (target != null && target.routeId() != null) {
                     BackendConnection connection = new BackendConnection(port, backSocket.localAddress());
                     Pin pin = new Pin(backSocket, new PinnedRoute(target.routeId(), frontSocket.remoteAddress()));
                     // Publish before sending the ClientHello so the backend can read the pin on its first request.

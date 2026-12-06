@@ -29,6 +29,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -204,6 +205,38 @@ class TlsProxyServerTest {
                     "the public port never routes by server name");
         } finally {
             closeBackend(albBackend);
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    void aServerNameSharerAnswersOnEveryPortAfterThePortsOwnSharer() throws Exception {
+        httpBackend = startMarkerBackend("PLAIN");
+        httpsBackend = startMarkerBackend("TLS");
+        NetServer listener = startMarkerBackend("LISTENER");
+        NetServer distribution = startMarkerBackend("DISTRIBUTION");
+        try {
+            int[] ports = FreePorts.anyInterfacePorts(2);
+            int awsHttpsPort = ports[1];
+            proxy = new TlsProxyServer(vertx, configWith(true, ports[0], awsHttpsPort), "127.0.0.1",
+                    httpBackend.actualPort(), httpsBackend.actualPort());
+            proxy.routeServerNames(port -> port == awsHttpsPort, (port, name, allowAliases) -> port == awsHttpsPort
+                    && allowAliases && name.equals("app.example.com")
+                    ? new ServerNameTarget(listener.actualPort(), "listener") : null);
+            Function<String, Integer> byName = name -> name.endsWith(".example.com") ? distribution.actualPort() : null;
+            proxy.shareTlsByServerName(byName);
+
+            assertEquals("LISTENER", roundTrip(awsHttpsPort, TlsClientHelloTest.clientHello("app.example.com").getBytes()));
+            assertEquals("DISTRIBUTION", roundTrip(awsHttpsPort, TlsClientHelloTest.clientHello("shop.example.com").getBytes()));
+            assertEquals("DISTRIBUTION", roundTrip(ports[0], TlsClientHelloTest.clientHello("app.example.com").getBytes()));
+            assertEquals("TLS", roundTrip(ports[0], TlsClientHelloTest.clientHello("localhost.floci.io").getBytes()));
+            assertEquals("TLS", roundTrip(ports[0], TlsClientHelloTest.clientHello(null).getBytes()));
+
+            proxy.unshareTlsByServerName(byName);
+            assertEquals("TLS", roundTrip(ports[0], TlsClientHelloTest.clientHello("shop.example.com").getBytes()));
+        } finally {
+            closeBackend(listener);
+            closeBackend(distribution);
         }
     }
 

@@ -92,9 +92,14 @@ public class TlsConfigSource implements ConfigSource {
                 "*.emr-phoenix.localhost.floci.io", "*.emr-phoenix.localhost",
                 "*.emr-livy.localhost.floci.io", "*.emr-livy.localhost",
                 "*.emr-serverless-ui.localhost.floci.io", "*.emr-serverless-ui.localhost",
-                "host.docker.internal"));
+                "host.docker.internal",
+                // Multi-Region Web Function endpoints, {id}.lambda-web.global.{host} (LambdaWebService).
+                "*.lambda-web.global.localhost", "*.lambda-web.global.localhost.floci.io"));
         for (String region : AwsRegions.KNOWN_IDS.stream().sorted().toList()) {
             sans.add("*.dkr.ecr." + region + ".localhost.floci.io");
+            // Web Function endpoints, {id}.001.lambda-web.{region}.{host} (LambdaWebService).
+            sans.add("*.001.lambda-web." + region + ".localhost");
+            sans.add("*.001.lambda-web." + region + ".localhost.floci.io");
         }
         return List.copyOf(sans);
     }

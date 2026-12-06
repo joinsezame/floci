@@ -2047,4 +2047,54 @@ class EsmIntegrationTest {
 
         given().delete(LAMBDA_BASE + "/event-source-mappings/" + uuid).then().statusCode(202);
     }
+
+    @Test
+    @Order(95)
+    void createEventSourceMappingRejectsSqsVisibilityBelowFunctionTimeout() {
+        String queueName = "esm-short-vis-queue-" + UUID.randomUUID().toString().substring(0, 8);
+        String fnName = "esm-long-fn-" + UUID.randomUUID().toString().substring(0, 8);
+        String queueArn = "arn:aws:sqs:" + REGION + ":" + ACCOUNT_ID + ":" + queueName;
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateQueue")
+            .formParam("QueueName", queueName)
+            .formParam("Attribute.1.Name", "VisibilityTimeout")
+            .formParam("Attribute.1.Value", "30")
+            .formParam("Version", "2012-11-05")
+        .when()
+            .post(SQS_BASE)
+        .then()
+            .statusCode(200);
+
+        given()
+            .contentType("application/json")
+            .body("""
+                {
+                    "FunctionName": "%s",
+                    "Runtime": "nodejs20.x",
+                    "Role": "arn:aws:iam::000000000000:role/lambda-role",
+                    "Handler": "index.handler",
+                    "Timeout": 60
+                }
+                """.formatted(fnName))
+        .when()
+            .post(LAMBDA_BASE + "/functions")
+        .then()
+            .statusCode(201);
+
+        given()
+            .contentType("application/json")
+            .body("""
+                {
+                    "FunctionName": "%s",
+                    "EventSourceArn": "%s"
+                }
+                """.formatted(fnName, queueArn))
+        .when()
+            .post(LAMBDA_BASE + "/event-source-mappings")
+        .then()
+            .statusCode(400)
+            .header("x-amzn-errortype", containsString("InvalidParameterValueException"))
+            .body("message", equalTo("Queue visibility timeout: 30 seconds is less than Function timeout: 60 seconds"));
+    }
 }

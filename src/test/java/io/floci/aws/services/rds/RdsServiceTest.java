@@ -6100,6 +6100,19 @@ class RdsServiceTest {
     }
 
     @Test
+    void modifyDbSubnetGroupChangesTheDescriptionOnlyWhenGiven() {
+        String subnetA = Ec2Service.defaultSubnetId("us-east-1", "a", "000000000000");
+        String subnetB = Ec2Service.defaultSubnetId("us-east-1", "b", "000000000000");
+        rdsService.createDbSubnetGroup("described-subnets", "first", List.of(subnetA, subnetB));
+
+        rdsService.modifyDbSubnetGroup("described-subnets", "second", List.of(subnetA, subnetB), null);
+        assertEquals("second", rdsService.getDbSubnetGroup("described-subnets", null).getDescription());
+
+        rdsService.modifyDbSubnetGroup("described-subnets", List.of(subnetA));
+        assertEquals("second", rdsService.getDbSubnetGroup("described-subnets", null).getDescription());
+    }
+
+    @Test
     void sameNamedSubnetGroupsAreRegionScopedIncludingTagsAndDeletion() {
         List<String> westSubnetIds = List.of("subnet-west-a", "subnet-west-b");
         when(ec2Service.describeSubnets(eq("us-west-2"), eq(westSubnetIds), eq(Map.of())))

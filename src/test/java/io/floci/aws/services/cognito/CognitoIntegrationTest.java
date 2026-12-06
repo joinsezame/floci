@@ -240,7 +240,7 @@ class CognitoIntegrationTest {
         JsonNode payload = decodeJwtPayload(accessToken);
         assertEquals("RS256", header.path("alg").asString());
         assertEquals(poolId, header.path("kid").asString());
-        assertEquals("http://localhost:4566/" + poolId, payload.path("iss").asString());
+        assertEquals("https://cognito-idp.us-east-1.amazonaws.com/" + poolId, payload.path("iss").asString());
         assertEquals(USERNAME, payload.path("username").asString());
         assertEquals("access", payload.path("token_use").asString());
 
@@ -276,7 +276,7 @@ class CognitoIntegrationTest {
                 .asString();
 
         JsonNode document = OBJECT_MAPPER.readTree(openIdResponse);
-        assertEquals("http://localhost:4566/" + poolId, document.path("issuer").asString());
+        assertEquals("https://cognito-idp.us-east-1.amazonaws.com/" + poolId, document.path("issuer").asString());
         assertEquals(
                 "http://localhost:4566/" + poolId + "/.well-known/jwks.json",
                 document.path("jwks_uri").asString());

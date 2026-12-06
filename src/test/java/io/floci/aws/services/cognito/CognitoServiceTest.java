@@ -2216,13 +2216,29 @@ class CognitoServiceTest {
     }
 
     @Test
-    void issuerUrlForPinnedPoolResolvesAsBaseUrlSlashPoolId() {
+    void issuerUrlForPinnedPoolIsTheAwsShapedIssuer() {
         UserPool pool = service.createUserPool(
                 Map.of("PoolName", "PinnedPool", "UserPoolTags", Map.of(ReservedTags.OVERRIDE_ID_KEY, "custompool")),
                 "us-east-1"
         );
 
-        assertEquals("http://localhost:4566/custompool", service.getIssuer(pool.getId()));
+        assertEquals("https://cognito-idp.us-east-1.amazonaws.com/custompool", service.getIssuer(pool.getId()));
+        assertEquals("http://localhost:4566/custompool", service.getLocalIssuer(pool.getId()));
+        assertEquals("http://localhost:4566/custompool/.well-known/jwks.json", service.getJwksUri(pool.getId()));
+    }
+
+    @Test
+    void issuerUrlUsesPartitionDnsSuffixForPoolRegion() {
+        UserPool china = service.createUserPool(Map.of("PoolName", "ChinaPool"), "cn-north-1");
+        UserPool gov = service.createUserPool(Map.of("PoolName", "GovPool"), "us-gov-west-1");
+        UserPool eusc = service.createUserPool(Map.of("PoolName", "EuscPool"), "eusc-de-east-1");
+
+        assertEquals("https://cognito-idp.cn-north-1.amazonaws.com.cn/" + china.getId(),
+                service.getIssuer(china.getId()));
+        assertEquals("https://cognito-idp.us-gov-west-1.amazonaws.com/" + gov.getId(),
+                service.getIssuer(gov.getId()));
+        assertEquals("https://cognito-idp.eusc-de-east-1.amazonaws.eu/" + eusc.getId(),
+                service.getIssuer(eusc.getId()));
     }
 
     // =========================================================================

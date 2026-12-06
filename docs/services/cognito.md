@@ -1198,10 +1198,10 @@ http://localhost:4566/$POOL_ID/.well-known/jwks.json
 
 Tokens include the `cognito:groups` claim as a JSON array when the authenticated user belongs to one or more groups.
 
-Tokens issued by Cognito auth flows and the OAuth token endpoint use the emulator base URL plus the pool id:
+Tokens issued by Cognito auth flows and the OAuth token endpoint use the AWS-shaped issuer:
 
 ```
-http://localhost:4566/$POOL_ID
+https://cognito-idp.<region>.amazonaws.com/$POOL_ID
 ```
 
-This keeps the issuer, discovery document, JWKS URL, and token endpoint internally consistent for local JWT validation while supporting LocalStack-style confidential clients and resource-server-backed scopes.
+JWKS remains reachable at the emulator URL (`http://localhost:4566/$POOL_ID/.well-known/jwks.json`) so local validators can fetch signing keys without talking to AWS. The discovery document's `issuer` matches the JWT `iss` claim; `jwks_uri` stays on the local host.

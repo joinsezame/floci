@@ -3,6 +3,7 @@ package io.floci.aws.services.cognito;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
@@ -5076,8 +5077,46 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return response;
     }
 
+    /**
+     * AWS-shaped issuer so local JWTs match
+     * {@code https://cognito-idp.<region>.<dns-suffix>/<poolId>}.
+     * JWKS stays on the emulator base URL (see {@link #getJwksUri(String)}).
+     */
     public String getIssuer(String poolId) {
+        return "https://" + AwsEndpoints.host("cognito-idp", regionForPool(poolId)) + "/" + poolId;
+    }
+
+    /** The emulator base-URL issuer for {@code poolId} ({@code <baseUrl>/<poolId>}). */
+    public String getLocalIssuer(String poolId) {
         return baseUrl + "/" + poolId;
+    }
+
+    /** The pool's signing key by its key id, as its JWKS publishes it. */
+    public Map<String, RSAPublicKey> signingKeys(String poolId) {
+        UserPool pool = describeUserPool(poolId);
+        return Map.of(getSigningKeyId(pool), getSigningPublicKey(pool));
+    }
+
+    private String regionForPool(String poolId) {
+        if (poolId != null) {
+            UserPool stored = poolStore.get(poolId).orElse(null);
+            if (stored != null) {
+                String region = poolRegion(stored);
+                if (region != null && !region.isBlank()) {
+                    return region;
+                }
+            }
+            int underscore = poolId.indexOf('_');
+            if (underscore > 0) {
+                String prefix = poolId.substring(0, underscore);
+                if (AwsPartitions.forRegion(prefix).isPresent()) {
+                    return prefix;
+                }
+            }
+        }
+        return regionResolver != null
+                ? regionResolver.getDefaultRegion()
+                : AwsRegions.advertised(AwsRegions.DEFAULT_PARTITION).getFirst();
     }
 
     private String resolveUserPoolId(String region, Map<String, String> tags) {
@@ -5089,7 +5128,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     public String getJwksUri(String poolId) {
-        return getIssuer(poolId) + "/.well-known/jwks.json";
+        return getLocalIssuer(poolId) + "/.well-known/jwks.json";
     }
 
     /**
@@ -5995,12 +6034,14 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
     }
 
-    String getSigningKeyId(UserPool pool) {
+    /** The pool's current RS256 key id, generating a key pair on first use. */
+    public String getSigningKeyId(UserPool pool) {
         ensureSigningKeyId(pool);
         return pool.getSigningKeyId();
     }
 
-    RSAPublicKey getSigningPublicKey(UserPool pool) {
+    /** The pool's current RS256 public key, generating a key pair on first use. */
+    public RSAPublicKey getSigningPublicKey(UserPool pool) {
         ensureJwtSigningKeys(pool);
 
         try {
@@ -6615,9 +6656,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             throw new IllegalArgumentException("unsupported JWT algorithm");
         }
         String issuer = textClaim(claims, "iss");
-        String poolId = issuer != null && issuer.startsWith(baseUrl + "/")
-                ? issuer.substring((baseUrl + "/").length()) : null;
-        UserPool pool = poolId == null ? null : poolStore.get(poolId).orElse(null);
+        String poolId = issuer != null && issuer.lastIndexOf('/') >= 0
+                ? issuer.substring(issuer.lastIndexOf('/') + 1) : null;
+        UserPool pool = poolId == null || poolId.isBlank() ? null : poolStore.get(poolId).orElse(null);
         if (pool == null || !getIssuer(poolId).equals(issuer)
                 || !getSigningKeyId(pool).equals(textClaim(header, "kid"))) {
             throw new IllegalArgumentException("invalid issuer or key");

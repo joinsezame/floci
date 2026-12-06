@@ -153,7 +153,8 @@ class CognitoCustomDomainOAuthContractIntegrationTest {
                 .header("Pragma", equalTo("no-cache"));
 
         JsonNode claims = jwtPayload(response.path("access_token"));
-        assertEquals(FLOCI_URL + "/" + poolA, claims.path("iss").asString());
+        assertEquals("https://cognito-idp." + poolA.substring(0, poolA.indexOf('_')) + ".amazonaws.com/" + poolA,
+                claims.path("iss").asString());
         assertEquals(clientA, claims.path("client_id").asString());
         assertEquals("access", claims.path("token_use").asString());
         assertEquals("aws.cognito.signin.user.admin", claims.path("scope").asString());
@@ -363,7 +364,8 @@ class CognitoCustomDomainOAuthContractIntegrationTest {
                 .body("token_type", equalTo("Bearer"))
                 .body("$", not(hasKey("refresh_token")));
         JsonNode claims = jwtPayload(response.path("access_token"));
-        assertEquals(FLOCI_URL + "/" + poolA, claims.path("iss").asString());
+        assertEquals("https://cognito-idp." + poolA.substring(0, poolA.indexOf('_')) + ".amazonaws.com/" + poolA,
+                claims.path("iss").asString());
         assertEquals(user.clientId(), claims.path("client_id").asString());
     }
 

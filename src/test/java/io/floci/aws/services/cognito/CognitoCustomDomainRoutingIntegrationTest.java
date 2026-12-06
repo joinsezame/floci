@@ -245,7 +245,8 @@ class CognitoCustomDomainRoutingIntegrationTest {
                 .get("/" + poolA + "/.well-known/openid-configuration")
         .then()
                 .statusCode(200)
-                .body("issuer", equalTo(FLOCI_URL + "/" + poolA))
+                .body("issuer", equalTo("https://cognito-idp."
+                        + poolA.substring(0, poolA.indexOf('_')) + ".amazonaws.com/" + poolA))
                 .body("jwks_uri", equalTo(FLOCI_URL + "/" + poolA + "/.well-known/jwks.json"))
                 .body("token_endpoint", equalTo("https://" + DOMAIN + "/oauth2/token"))
                 .body("userinfo_endpoint", equalTo("https://" + DOMAIN + "/oauth2/userInfo"));

@@ -240,6 +240,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         RuntimeApiServer runtimeApiServer = runtimeApiServerFactory.create();
         runtimeApiServer.setFunctionMetadata(fn.getFunctionName(), fn.getVersion(), fn.getHandler(),
                 fn.getAccountId());
+        runtimeApiServer.setMemorySize(fn.getMemorySize());
 
         // Everything after the runtime-api server is allocated runs inside one try/catch: a failure
         // ANYWHERE below — image/host resolve, the code-volume populate (ensureCodeVolume), the spec
@@ -501,6 +502,8 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                 lambdaAccountId, cwLogGroup, cwLogStream, lambdaRegion);
         logStreamer.ensureLogGroupAndStreamForAccount(
                 lambdaAccountId, cwLogGroup, cwLogStream, lambdaRegion);
+        runtimeApiServer.setPlatformLogSink(line -> logStreamer.streamToCloudWatchLogsForAccount(
+                lambdaAccountId, cwLogGroup, cwLogStream, lambdaRegion, line));
 
         // Real AWS's runtime interface client discovers and launches every binary under
         // /opt/extensions/ as a sibling process to the main entrypoint before the runtime is

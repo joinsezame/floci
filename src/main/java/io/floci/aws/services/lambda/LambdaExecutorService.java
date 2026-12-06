@@ -538,6 +538,7 @@ public class LambdaExecutorService implements Resettable {
                             fn.getFunctionName(), initTimeoutSeconds);
                 } else {
                     LOG.warnv("Function {0} timed out after {1}s", fn.getFunctionName(), fn.getTimeout());
+                    runtimeApiServer.reportTimeout(requestId);
                 }
                 InvokeResult result = new InvokeResult(200, "Unhandled",
                         buildErrorPayload("Task timed out after " + fn.getTimeout() + " seconds", "Function.TimedOut"),

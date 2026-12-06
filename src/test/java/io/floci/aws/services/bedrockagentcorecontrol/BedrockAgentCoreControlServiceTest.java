@@ -2,6 +2,7 @@ package io.floci.aws.services.bedrockagentcorecontrol;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntime;
@@ -541,5 +542,21 @@ class BedrockAgentCoreControlServiceTest {
 
         assertEquals(404, assertThrows(AwsException.class,
                 () -> service.deleteEndpoint(id, "prod", "ep-del-1", REGION)).getHttpStatus());
+    }
+
+    @Test
+    void platformVersionAndLifecycleStayWhenAnUpdateLeavesThemOut() {
+        AgentRuntime rt = create("platform_agent");
+        assertNull(service.getAgentRuntime(rt.getAgentRuntimeId(), REGION).getPlatformVersion());
+
+        ObjectNode lifecycle = mapper.createObjectNode().put("idleRuntimeSessionTimeout", 600).put("maxLifetime", 7200);
+        service.applyRuntimeSettings(rt.getAgentRuntimeId(), "V2", lifecycle, REGION);
+        service.updateAgentRuntime(rt.getAgentRuntimeId(), artifact(), network(),
+                "arn:aws:iam::000000000000:role/agent", "updated", null, null, null, REGION);
+        service.applyRuntimeSettings(rt.getAgentRuntimeId(), null, null, REGION);
+
+        AgentRuntime after = service.getAgentRuntime(rt.getAgentRuntimeId(), REGION);
+        assertEquals("V2", after.getPlatformVersion());
+        assertEquals(600, JsonNodes.asInt(after.getLifecycleConfiguration().path("idleRuntimeSessionTimeout"), 0));
     }
 }

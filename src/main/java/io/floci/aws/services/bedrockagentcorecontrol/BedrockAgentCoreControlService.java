@@ -177,6 +177,27 @@ public class BedrockAgentCoreControlService {
                         "AgentCore runtime not found: " + id, 404));
     }
 
+    /**
+     * Records the platform version and lifecycle configuration a create or update named. A field
+     * the request leaves out keeps its value: dropping {@code platformVersion} does not move a
+     * runtime back to the earlier platform.
+     */
+    public AgentRuntime applyRuntimeSettings(String id, String platformVersion, JsonNode lifecycleConfiguration,
+                                             String region) {
+        if (platformVersion == null && (lifecycleConfiguration == null || lifecycleConfiguration.isNull())) {
+            return getAgentRuntime(id, region);
+        }
+        AgentRuntime runtime = getAgentRuntime(id, region);
+        if (platformVersion != null) {
+            runtime.setPlatformVersion(platformVersion);
+        }
+        if (lifecycleConfiguration != null && !lifecycleConfiguration.isNull()) {
+            runtime.setLifecycleConfiguration(lifecycleConfiguration);
+        }
+        storage.put(key(region, id), runtime);
+        return runtime;
+    }
+
     /** Returns the snapshot matching {@code version}, or the latest when {@code version} is null. */
     public AgentRuntimeVersion resolveVersion(AgentRuntime runtime, String version) {
         String wanted = version != null ? version : String.valueOf(runtime.getLatestVersion());

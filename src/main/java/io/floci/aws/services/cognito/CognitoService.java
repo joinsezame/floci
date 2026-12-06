@@ -522,6 +522,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             populateUserPool(updatedPool, request);
             if (request.containsKey("LambdaConfig")) {
                 requireCustomSenderKey(updatedPool, false, region);
+            } else {
+                // AWS UpdateUserPool resets omitted mutable fields to their defaults:
+                // omitting LambdaConfig clears triggers rather than retaining prior ones.
+                updatedPool.setLambdaConfig(null);
             }
             if (request.get("PoolName") instanceof String poolName && !poolName.isBlank()) {
                 updatedPool.setName(poolName);

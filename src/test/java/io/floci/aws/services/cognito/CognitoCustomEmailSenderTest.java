@@ -126,7 +126,10 @@ class CognitoCustomEmailSenderTest {
                 "phone_number", "+12025550100", "phone_number_verified", "true", "name", "Original"), null);
         service.adminSetUserPassword(pool.getId(), "alice", "Passw0rd!", true);
         if (pending) {
-            service.updateUserPool(Map.of("UserPoolId", pool.getId(), "UserAttributeUpdateSettings",
+            service.updateUserPool(Map.of(
+                    "UserPoolId", pool.getId(),
+                    "LambdaConfig", pool.getLambdaConfig(),
+                    "UserAttributeUpdateSettings",
                     Map.of("AttributesRequireVerificationBeforeUpdate", List.of("email", "phone_number"))), REGION);
         }
         if (invocationFailure) {
@@ -472,7 +475,10 @@ class CognitoCustomEmailSenderTest {
         UserPool pool = pool(Map.of("KMSKeyID", keyArn, "CustomEmailSender", sender()),
                 List.of("email", "phone_number"));
         if (requiresVerification) {
-            service.updateUserPool(Map.of("UserPoolId", pool.getId(), "UserAttributeUpdateSettings",
+            service.updateUserPool(Map.of(
+                    "UserPoolId", pool.getId(),
+                    "LambdaConfig", pool.getLambdaConfig(),
+                    "UserAttributeUpdateSettings",
                     Map.of("AttributesRequireVerificationBeforeUpdate", List.of("phone_number"))), REGION);
         }
         UserPoolClient client = client(pool);

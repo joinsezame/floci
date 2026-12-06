@@ -2084,6 +2084,18 @@ class CognitoServiceTest {
     }
 
     @Test
+    void updateUserPoolClearsLambdaConfigWhenOmitted() {
+        UserPool pool = service.createUserPool(Map.of(
+                "PoolName", "lambda-pool",
+                "LambdaConfig", Map.of("PreSignUp", "arn:aws:lambda:us-east-1:000000000000:function:fn")),
+                "us-east-1");
+        assertNotNull(service.describeUserPool(pool.getId()).getLambdaConfig());
+
+        service.updateUserPool(Map.of("UserPoolId", pool.getId(), "PoolName", "lambda-pool"), "us-east-1");
+        assertNull(service.describeUserPool(pool.getId()).getLambdaConfig());
+    }
+
+    @Test
     void updateUserPoolWithReservedTagStripsIt() {
         UserPool pool = service.createUserPool(Map.of("PoolName", "PinnedPool"), "us-east-1");
 

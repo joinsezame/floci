@@ -15,7 +15,11 @@ import io.floci.aws.services.cloudwatch.logs.model.SubscriptionFilter;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.GenericEntity;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.StreamingOutput;
+import org.jboss.resteasy.reactive.server.spi.ServerHttpResponse;
+import org.jboss.resteasy.reactive.server.spi.ServerRequestContext;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -44,6 +48,7 @@ public class CloudWatchLogsHandler {
     private final CloudWatchLogsDeliveryHandler deliveryHandler;
     private final CloudWatchLogsQueryDefinitionHandler queryDefinitionHandler;
     private final ObjectMapper objectMapper;
+    private final ServerRequestContext requestContext;
 
     @Inject
     public CloudWatchLogsHandler(CloudWatchLogsService logsService,
@@ -51,7 +56,8 @@ public class CloudWatchLogsHandler {
                                  CloudWatchLogsMetricFilterService metricFilterService,
                                  CloudWatchLogsDeliveryService deliveryService,
                                  CloudWatchLogsQueryDefinitionService queryDefinitionService,
-                                 ObjectMapper objectMapper) {
+                                 ObjectMapper objectMapper,
+                                 ServerRequestContext requestContext) {
         this.logsService = logsService;
         this.crossAccountService = crossAccountService;
         this.metricFilterHandler = new CloudWatchLogsMetricFilterHandler(metricFilterService, objectMapper);
@@ -59,6 +65,17 @@ public class CloudWatchLogsHandler {
         this.deliveryHandler = new CloudWatchLogsDeliveryHandler(deliveryService, objectMapper);
         this.queryDefinitionHandler = new CloudWatchLogsQueryDefinitionHandler(queryDefinitionService, objectMapper);
         this.objectMapper = objectMapper;
+        this.requestContext = requestContext;
+    }
+
+    CloudWatchLogsHandler(CloudWatchLogsService logsService,
+                          CloudWatchLogsCrossAccountService crossAccountService,
+                          CloudWatchLogsMetricFilterService metricFilterService,
+                          CloudWatchLogsDeliveryService deliveryService,
+                          CloudWatchLogsQueryDefinitionService queryDefinitionService,
+                          ObjectMapper objectMapper) {
+        this(logsService, crossAccountService, metricFilterService, deliveryService,
+                queryDefinitionService, objectMapper, null);
     }
 
     CloudWatchLogsHandler(CloudWatchLogsService logsService, CloudWatchLogsCrossAccountService crossAccountService,
@@ -67,7 +84,7 @@ public class CloudWatchLogsHandler {
         this(logsService, crossAccountService, metricFilterService, deliveryService,
                 new CloudWatchLogsQueryDefinitionService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                         logsService.regionResolver(),
-                        Clock.systemUTC()), objectMapper);
+                        Clock.systemUTC()), objectMapper, null);
     }
 
     /** For unit tests that exercise log groups only: deliveries live in memory. */
@@ -77,6 +94,10 @@ public class CloudWatchLogsHandler {
                 new CloudWatchLogsDeliveryService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                         new InMemoryStorage<>(), logsService.regionResolver()),
                 objectMapper);
+    }
+
+    CloudWatchLogsHandler(CloudWatchLogsService logsService, ObjectMapper objectMapper) {
+        this(logsService, null, null, null, null, objectMapper, null);
     }
 
     public Response handle(String action, JsonNode request, String region) {
@@ -90,6 +111,7 @@ public class CloudWatchLogsHandler {
             case "PutLogEvents" -> handlePutLogEvents(request, region);
             case "GetLogEvents" -> handleGetLogEvents(request, region);
             case "FilterLogEvents" -> handleFilterLogEvents(request, region);
+            case "StartLiveTail" -> handleStartLiveTail(request, region);
             case "PutRetentionPolicy" -> handlePutRetentionPolicy(request, region);
             case "DeleteRetentionPolicy" -> handleDeleteRetentionPolicy(request, region);
             case "PutLogGroupDeletionProtection" -> handlePutLogGroupDeletionProtection(request, region);
@@ -515,6 +537,47 @@ public class CloudWatchLogsHandler {
             response.put("nextToken", result.nextToken());
         }
         return Response.ok(response).build();
+    }
+
+    private Response handleStartLiveTail(JsonNode request, String region) {
+        if (request.has("logEventFilterPattern") && !request.get("logEventFilterPattern").isNull()
+                && !request.get("logEventFilterPattern").isString()) {
+            throw new AwsException("InvalidParameterException", "logEventFilterPattern must be a string.", 400);
+        }
+        String filter = JsonNodes.asText(request.path("logEventFilterPattern"), null);
+        LiveTailSession session = logsService.prepareLiveTail(
+                liveTailStrings(request, "logGroupIdentifiers"), liveTailStrings(request, "logStreamNames"),
+                liveTailStrings(request, "logStreamNamePrefixes"), filter, region);
+        ServerHttpResponse response = requestContext != null ? requestContext.serverResponse() : null;
+        StreamingOutput body = output -> {
+            logsService.registerLiveTail(session);
+            try {
+                session.write(output, objectMapper, () -> response != null && response.closed());
+            } finally {
+                logsService.closeLiveTail(session);
+            }
+        };
+        return Response.ok(new GenericEntity<>(body, StreamingOutput.class))
+                .type("application/vnd.amazon.eventstream")
+                .build();
+    }
+
+    private static List<String> liveTailStrings(JsonNode request, String field) {
+        if (!request.has(field) || request.get(field).isNull()) {
+            return List.of();
+        }
+        JsonNode values = request.get(field);
+        if (!values.isArray()) {
+            throw new AwsException("InvalidParameterException", field + " must be an array of strings.", 400);
+        }
+        List<String> result = new ArrayList<>();
+        for (JsonNode value : values) {
+            if (!value.isString()) {
+                throw new AwsException("InvalidParameterException", field + " must contain only strings.", 400);
+            }
+            result.add(value.stringValue());
+        }
+        return result;
     }
 
     // ──────────────────────────── Logs Insights Queries ────────────────────────────

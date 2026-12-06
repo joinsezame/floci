@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudwatch.logs;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.BoundedMaps;
 import io.floci.aws.core.common.PaginatedResult;
@@ -26,6 +27,7 @@ import io.floci.aws.services.cloudwatch.logs.model.ResourcePolicy;
 import io.floci.aws.services.cloudwatch.logs.model.SubscriptionFilter;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
+import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
@@ -43,8 +45,10 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
+import java.util.stream.Stream;
 
 import static io.floci.aws.services.cloudwatch.logs.MetricFilterRules.invalid;
 
@@ -92,6 +96,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
      */
     private final AtomicLong ingestionSequence;
     private final long queryCompletionDelayMs;
+    private final List<LiveTailSession> liveTailSessions = new CopyOnWriteArrayList<>();
 
     // Wall-clock source of "now" for the query lifecycle, injected so tests can drive it deterministically.
     // Non-monotonic: a backward NTP step could briefly flip a Complete query back to Running — a rare,
@@ -229,6 +234,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     @Override
     public void beforeReset() {
         resetting = true;
+        closeLiveTailSessions();
         clearEveryIndex();
     }
 
@@ -808,8 +814,17 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
             putForAccount(streamStore, accountId, streamKey, stream);
         }
 
-        if (logEventsIngested != null && !stored.isEmpty()) {
-            logEventsIngested.fire(new LogEventsIngested(accountId, region, groupName, streamName, List.copyOf(stored)));
+        if (!stored.isEmpty()) {
+            String account = accountId != null ? accountId : regionResolver.getAccountId();
+            for (LiveTailSession session : liveTailSessions) {
+                if (session.region.equals(region) && session.account.equals(account)) {
+                    session.accept(groupName, streamName, stored);
+                }
+            }
+            if (logEventsIngested != null) {
+                logEventsIngested.fire(new LogEventsIngested(accountId, region, groupName, streamName,
+                        List.copyOf(stored)));
+            }
         }
         return nextToken;
     }
@@ -931,6 +946,74 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
             return;
         }
         store.delete(key);
+    }
+
+    LiveTailSession prepareLiveTail(List<String> identifiers, List<String> names,
+                                    List<String> prefixes, String filter, String region) {
+        if (identifiers.isEmpty() || identifiers.size() > 10) {
+            throw new AwsException("InvalidParameterException", "Specify between 1 and 10 log group ARNs.", 400);
+        }
+        if ((!names.isEmpty() && !prefixes.isEmpty())
+                || (identifiers.size() != 1 && (!names.isEmpty() || !prefixes.isEmpty()))
+                || names.size() > 100 || prefixes.size() > 100) {
+            throw new AwsException("InvalidParameterException",
+                    "Specify at most 100 stream names or prefixes, for a single log group only.", 400);
+        }
+        for (String stream : Stream.concat(names.stream(), prefixes.stream()).toList()) {
+            if (stream.isEmpty() || stream.length() > 512 || stream.contains(":") || stream.contains("*")) {
+                throw new AwsException("InvalidParameterException", "Invalid log stream name or prefix.", 400);
+            }
+        }
+        FilterPattern filterPattern = (filter == null || filter.isBlank()) ? null : requireFilterPattern(filter);
+        String account = regionResolver.getAccountId();
+        String expectedPartition = AwsRegions.partitionFor(region);
+        Map<String, String> groups = new LinkedHashMap<>();
+        for (String identifier : identifiers) {
+            AwsArnUtils.Arn arn;
+            try {
+                arn = AwsArnUtils.parse(identifier);
+            } catch (IllegalArgumentException e) {
+                throw new AwsException("InvalidParameterException", "Invalid log group ARN: " + identifier, 400);
+            }
+            if (!arn.partition().equals(expectedPartition)
+                    || !arn.service().equals("logs") || !arn.region().equals(region)
+                    || !arn.accountId().equals(account) || !arn.resource().startsWith("log-group:")
+                    || !arn.resource().substring("log-group:".length()).matches("[.\\-_/#A-Za-z0-9]{1,512}")) {
+                throw new AwsException("InvalidParameterException",
+                        "Specify log group ARNs in the current account and region, without a trailing wildcard.", 400);
+            }
+            String groupName = arn.resource().substring("log-group:".length());
+            LogGroup group = groupStore.get(groupKey(region, groupName))
+                    .orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                            "The specified log group does not exist: " + groupName, 400));
+            String logGroupClass = group.getLogGroupClass() == null ? "STANDARD" : group.getLogGroupClass();
+            if (!"STANDARD".equals(logGroupClass)) {
+                throw new AwsException("InvalidOperationException", "Live tail requires STANDARD log groups.", 400);
+            }
+            groups.put(groupName, identifier);
+        }
+        return new LiveTailSession(account, region, groups, names, prefixes, filter, filterPattern);
+    }
+
+    synchronized void registerLiveTail(LiveTailSession session) {
+        long count = liveTailSessions.stream()
+                .filter(s -> s.account.equals(session.account) && s.region.equals(session.region)).count();
+        if (count >= 15) {
+            throw new AwsException("LimitExceededException",
+                    "The limit of 15 live tail sessions has been reached.", 400);
+        }
+        liveTailSessions.add(session);
+    }
+
+    void closeLiveTail(LiveTailSession session) {
+        session.close();
+        liveTailSessions.remove(session);
+    }
+
+    @PreDestroy
+    void closeLiveTailSessions() {
+        liveTailSessions.forEach(LiveTailSession::close);
+        liveTailSessions.clear();
     }
 
     public record LogEventsResult(List<LogEvent> events, String nextForwardToken, String nextBackwardToken) {}

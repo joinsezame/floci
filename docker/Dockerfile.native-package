@@ -7,7 +7,8 @@ WORKDIR /app
 
 # ubi9-micro has no shadow-utils, so the runtime user is one /etc/passwd line.
 RUN echo 'floci:x:1001:0:Floci:/app:/sbin/nologin' >> /etc/passwd \
-    && mkdir -p /app/data \
+    && mkdir -p /etc/floci/aws /app/data \
+    && printf '[default]\nendpoint_url = http://localhost:4566\n' > /etc/floci/aws/config \
     && chown -R 1001:root /app \
     && chmod -R g+rwX /app
 
@@ -19,6 +20,12 @@ COPY --chmod=755 docker/healthcheck.sh /usr/local/bin/
 ARG VERSION=latest
 ENV FLOCI_VERSION=${VERSION}
 ENV FLOCI_STORAGE_PERSISTENT_PATH=/app/data
+# Enable dual-protocol HTTP+HTTPS TLS proxy in container images so /_floci/tls/ca and
+# AWS HTTPS callbacks work out of the box (matches JVM images).
+ENV FLOCI_TLS_ENABLED=true
+
+ENV AWS_DEFAULT_REGION=us-east-1
+ENV AWS_CONFIG_FILE=/etc/floci/aws/config
 # A binary built in the Quarkus builder container (make native) links zlib dynamically, since
 # that image has no zlib-static, and ubi9-micro ships no libz.so.1; the Makefile stages the
 # library next to the binary and this is what lets the loader find it. The workflows build
@@ -44,6 +51,7 @@ LABEL org.opencontainers.image.title="Floci" \
       vendor="Floci"
 
 EXPOSE 4566
+EXPOSE 443
 
 # Probe every 50 ms while Floci starts, so a wait for "healthy" ends right after startup instead of
 # at the first 5 s check. The start period must stay above the 5 s fallback in healthcheck.sh.

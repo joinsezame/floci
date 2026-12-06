@@ -2008,6 +2008,26 @@ public class SnsService implements Resettable, ResourceProvider {
         return new LinkedHashMap<>(topic.getTags());
     }
 
+    // The data protection operations model a missing topic as NotFoundException (wire code
+    // NotFound), unlike the tagging operations' ResourceNotFoundException.
+    public String getDataProtectionPolicy(String resourceArn, String region) {
+        String key = topicKey(region, resourceArn);
+        Topic topic = topicStore.get(key)
+                .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist.", 404));
+        return topic.getDataProtectionPolicy() != null ? topic.getDataProtectionPolicy() : "";
+    }
+
+    public void putDataProtectionPolicy(String resourceArn, String dataProtectionPolicy, String region) {
+        if (dataProtectionPolicy == null) {
+            throw new AwsException("InvalidParameter", "DataProtectionPolicy is required.", 400);
+        }
+        String key = topicKey(region, resourceArn);
+        Topic topic = topicStore.get(key)
+                .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist.", 404));
+        topic.setDataProtectionPolicy(dataProtectionPolicy);
+        topicStore.put(key, topic);
+    }
+
     @Override
     public List<ExplorerResource> getResources() {
         List<ExplorerResource> resources = new ArrayList<>();

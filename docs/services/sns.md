@@ -12,6 +12,8 @@
 | `ListTopics` | List all topics |
 | `GetTopicAttributes` | Get topic configuration |
 | `SetTopicAttributes` | Update topic configuration |
+| `GetDataProtectionPolicy` | Get a topic's data protection policy (empty string when none is set) |
+| `PutDataProtectionPolicy` | Set or replace a topic's data protection policy |
 | `AddPermission` | Add a labelled statement to a topic's access policy |
 | `RemovePermission` | Remove a labelled statement from a topic's access policy |
 | `GetSMSAttributes` | Read account SMS preferences in this region |

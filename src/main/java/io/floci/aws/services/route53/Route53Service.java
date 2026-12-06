@@ -755,7 +755,14 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     }
 
     public HealthCheck updateHealthCheck(String id, HealthCheckConfig cfg) {
+        return updateHealthCheck(id, cfg, Set.of());
+    }
+
+    /** Changes only what the update names, as UpdateHealthCheck does; see {@link HealthCheckConfig#applyUpdate}. */
+    public HealthCheck updateHealthCheck(String id, HealthCheckConfig update, Set<String> resetElements) {
         HealthCheck hc = getHealthCheck(id);
+        HealthCheckConfig cfg = hc.getConfig() != null ? hc.getConfig() : new HealthCheckConfig();
+        cfg.applyUpdate(update, resetElements);
         hc.setConfig(cfg);
         hc.setHealthCheckVersion(hc.getHealthCheckVersion() + 1);
         healthCheckStore.put(id, hc);

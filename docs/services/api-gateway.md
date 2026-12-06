@@ -18,11 +18,19 @@ OIDC providers. The option permits private HTTPS targets and HTTP URLs that use 
 or loopback address. It does not permit public HTTP targets. Keep it disabled when Floci can
 receive untrusted API configuration.
 
-With TLS enabled, an issuer Floci serves itself, such as a Floci Cognito user pool, presents a
-certificate of Floci's local CA. The discovery document and JWKS are fetched trusting the same CA
-bundle Floci gives the containers it launches (see [TLS](../configuration/tls.md)), so a JWT
-authorizer on a Floci user pool verifies its tokens, as one on a Cognito user pool does on AWS. Its
-address is still a private one, so it also needs `FLOCI_SECURITY_ALLOW_PRIVATE_JWT_TARGETS=true`.
+With TLS enabled, an issuer Floci serves itself presents a certificate of Floci's local CA. The
+discovery document and JWKS are fetched trusting the same CA bundle Floci gives the containers it
+launches (see [TLS](../configuration/tls.md)), so a JWT authorizer verifies local OIDC tokens. Its
+address is still a private one, so external private OIDC targets also need
+`FLOCI_SECURITY_ALLOW_PRIVATE_JWT_TARGETS=true`.
+
+An authorizer whose issuer names a Cognito user pool hosted in this emulator, either in its AWS
+Cognito URL form (`https://cognito-idp.<region>.<dns-suffix>/<poolId>`, the value CDK's
+`HttpUserPoolAuthorizer` writes) or its local emulator URL (`<base-url>/<poolId>`), does not fetch
+that issuer over HTTP. Floci checks the token against the pool's own signing key and accepts tokens
+carrying either the AWS-shaped `iss` or `<base-url>/<poolId>`. A Cognito URL for a pool this
+emulator does not host is still fetched over HTTP under the network policy above, as is every other
+issuer.
 
 ## Integration target addresses
 

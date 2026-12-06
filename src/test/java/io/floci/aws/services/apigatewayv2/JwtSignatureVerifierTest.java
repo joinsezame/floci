@@ -10,6 +10,8 @@ import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.config.TlsConfigSource;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cognito.CognitoService;
+import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.testing.LocalHttpsServer;
 import io.floci.aws.testing.ParallelLocks;
 import org.apache.hc.client5.http.DnsResolver;
@@ -40,6 +42,7 @@ import java.security.interfaces.RSAPublicKey;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
@@ -49,6 +52,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -107,7 +111,49 @@ class JwtSignatureVerifierTest {
     @Test
     void verifiesATokenSignedWithTheMatchingKey() throws Exception {
         String token = signToken("test-key-1", privateKey);
-        verifier.verify(token, issuer); // does not throw
+        assertEquals(Set.of(issuer), verifier.verify(token, issuer));
+    }
+
+    @Test
+    void hostedCognitoPoolVerifiesBothAwsAndLocalIssuersAgainstThePoolKey() throws Exception {
+        UserPool pool = new UserPool();
+        pool.setId("us-east-1_localpool");
+        String awsIssuer = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_localpool";
+        String localIssuer = "http://sezame-floci:4566/us-east-1_localpool";
+        CognitoService cognito = mock(CognitoService.class);
+        when(cognito.describeUserPool("us-east-1_localpool")).thenReturn(pool);
+        when(cognito.getSigningKeyId(pool)).thenReturn("test-key-1");
+        when(cognito.getSigningPublicKey(pool)).thenReturn(publicKey);
+        when(cognito.getIssuer("us-east-1_localpool")).thenReturn(awsIssuer);
+        when(cognito.getLocalIssuer("us-east-1_localpool")).thenReturn(localIssuer);
+
+        try (JwtSignatureVerifier hosted = new JwtSignatureVerifier(
+                objectMapper, SystemDefaultDnsResolver.INSTANCE, false, null, cognito)) {
+            Set<String> expectedIssuers = Set.of(awsIssuer, localIssuer);
+            assertEquals(expectedIssuers, hosted.verify(signToken("test-key-1", privateKey), awsIssuer));
+            assertEquals(expectedIssuers, hosted.verify(signToken("test-key-1", privateKey), localIssuer));
+            assertEquals(publicKey.getModulus(),
+                    hosted.signingKey(awsIssuer, "test-key-1").orElseThrow().getModulus());
+
+            KeyPairGenerator gen = KeyPairGenerator.getInstance("RSA");
+            gen.initialize(2048);
+            RSAPrivateKey forgedKey = (RSAPrivateKey) gen.generateKeyPair().getPrivate();
+            String forgedToken = signToken("test-key-1", forgedKey);
+            assertThrows(JwtSignatureVerifier.JwtVerificationException.class,
+                    () -> hosted.verify(forgedToken, awsIssuer));
+            assertThrows(JwtSignatureVerifier.JwtVerificationException.class,
+                    () -> hosted.verify(forgedToken, localIssuer));
+        }
+    }
+
+    @Test
+    void nonCognitoIssuerStillUsesHttpDiscoveryWhenCognitoIsPresent() throws Exception {
+        CognitoService cognito = mock(CognitoService.class);
+        try (JwtSignatureVerifier hosted = new JwtSignatureVerifier(
+                objectMapper, SystemDefaultDnsResolver.INSTANCE, true, null, cognito)) {
+            assertEquals(Set.of(issuer), hosted.verify(signToken("test-key-1", privateKey), issuer));
+        }
+        verifyNoInteractions(cognito);
     }
 
     @Test

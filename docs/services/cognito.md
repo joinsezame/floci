@@ -1205,3 +1205,5 @@ https://cognito-idp.<region>.amazonaws.com/$POOL_ID
 ```
 
 JWKS remains reachable at the emulator URL (`http://localhost:4566/$POOL_ID/.well-known/jwks.json`) so local validators can fetch signing keys without talking to AWS. The discovery document's `issuer` matches the JWT `iss` claim; `jwks_uri` stays on the local host.
+
+HTTP API JWT authorizers resolve hosted user pools in-process when configured with either the AWS issuer (`https://cognito-idp.<region>.<dns-suffix>/$POOL_ID`) or `<base-url>/$POOL_ID`, verifying the signature against the pool's key and accepting both AWS-form tokens and local `<base-url>/$POOL_ID` tokens.

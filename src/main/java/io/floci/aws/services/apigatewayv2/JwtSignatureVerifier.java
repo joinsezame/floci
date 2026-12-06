@@ -2,9 +2,13 @@ package io.floci.aws.services.apigatewayv2;
 
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PublicKeys;
 import io.floci.aws.core.common.SsrfProtection;
+import io.floci.aws.services.cognito.CognitoAwsIssuer;
+import io.floci.aws.services.cognito.CognitoService;
+import io.floci.aws.services.cognito.model.UserPool;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -37,25 +41,32 @@ import java.security.interfaces.RSAPublicKey;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Verifies the RS256 signature of a token presented to an HTTP API v2 JWT authorizer, the same
  * way real API Gateway does: fetch {@code {issuer}/.well-known/openid-configuration} to discover
  * {@code jwks_uri}, fetch the JWK Set from there, select the key matching the token's {@code kid},
- * and verify. Nothing here is Floci-specific — this is a generic OIDC-relying-party check against
- * whatever issuer a JWT authorizer is configured with (Cognito, Auth0, Okta, ...), not a lookup
- * against Floci's own emulated Cognito keys.
+ * and verify. Auth0, Okta, and any Cognito pool this emulator does not host stay on that path.
  *
- * <p>With TLS on, an issuer Floci serves itself (a Cognito pool's URL) presents a certificate of
- * Floci's CA, which the JVM's default trust store does not hold. The issuer is fetched trusting the
- * CA bundle Floci gives every container it launches, so a JWT authorizer on a Floci pool verifies
- * its tokens as API Gateway verifies a Cognito pool's on AWS.
+ * <p>With TLS on, an issuer Floci serves itself presents a certificate of Floci's CA, which the
+ * JVM's default trust store does not hold. The issuer is fetched trusting the CA bundle Floci gives
+ * every container it launches.
  *
  * <p>Per-issuer JWKS are cached (see {@link #CACHE_TTL}) so repeat requests to the same route
  * don't refetch the discovery document and key set on every call.
+ *
+ * <p>When {@code issuer} names a Cognito user pool hosted by this emulator, either in its AWS form
+ * ({@code https://cognito-idp.<region>.<dns-suffix>/<poolId>}) or its local form
+ * ({@code <base-url>/<poolId>}), the token is verified in-process against that pool's own signing
+ * key and {@link #verify} returns both issuer forms so both AWS-form and local-form tokens are
+ * accepted without hitting public AWS DNS or requiring private HTTP fetches. A hosted pool whose key
+ * does not verify the token is rejected immediately without falling back to the public URL.
  *
  * <p>Fails closed: a network error, an unreachable issuer, an unsupported algorithm ({@code none}
  * included), or no matching key are all treated as verification failure, not as "unverifiable, so
@@ -73,12 +84,21 @@ public class JwtSignatureVerifier implements AutoCloseable {
     private final ObjectMapper objectMapper;
     private final CloseableHttpClient httpClient;
     private final boolean allowPrivateNetworkTargets;
+    private final CognitoService cognitoService;
     private final Map<String, CachedJwks> jwksCache = new ConcurrentHashMap<>();
 
     @Inject
-    public JwtSignatureVerifier(ObjectMapper objectMapper, EmulatorConfig config) {
+    public JwtSignatureVerifier(ObjectMapper objectMapper, EmulatorConfig config, CognitoService cognitoService) {
         this(objectMapper, SystemDefaultDnsResolver.INSTANCE,
-                config.security().allowPrivateJwtTargets(), ContainerCaBundle.sslContext(config).orElse(null));
+                config.security().allowPrivateJwtTargets(), ContainerCaBundle.sslContext(config).orElse(null),
+                cognitoService);
+    }
+
+    /**
+     * Tests that exercise the HTTP path and have no Cognito service to consult.
+     */
+    public JwtSignatureVerifier(ObjectMapper objectMapper, EmulatorConfig config) {
+        this(objectMapper, config, null);
     }
 
     /**
@@ -89,7 +109,7 @@ public class JwtSignatureVerifier implements AutoCloseable {
             DnsResolver dnsResolver,
             boolean allowPrivateNetworkTargets
     ) {
-        this(objectMapper, dnsResolver, allowPrivateNetworkTargets, null);
+        this(objectMapper, dnsResolver, allowPrivateNetworkTargets, null, null);
     }
 
     /**
@@ -102,8 +122,23 @@ public class JwtSignatureVerifier implements AutoCloseable {
             boolean allowPrivateNetworkTargets,
             SSLContext sslContext
     ) {
+        this(objectMapper, dnsResolver, allowPrivateNetworkTargets, sslContext, null);
+    }
+
+    /**
+     * As above, consulting {@code cognitoService} when the configured issuer names a user pool this
+     * emulator hosts. Null leaves every issuer on the HTTP path.
+     */
+    JwtSignatureVerifier(
+            ObjectMapper objectMapper,
+            DnsResolver dnsResolver,
+            boolean allowPrivateNetworkTargets,
+            SSLContext sslContext,
+            CognitoService cognitoService
+    ) {
         this.objectMapper = objectMapper;
         this.allowPrivateNetworkTargets = allowPrivateNetworkTargets;
+        this.cognitoService = cognitoService;
 
         ConnectionConfig connectionConfig = ConnectionConfig.custom()
                 .setConnectTimeout(Timeout.of(HTTP_TIMEOUT))
@@ -149,13 +184,17 @@ public class JwtSignatureVerifier implements AutoCloseable {
     }
 
     /**
-     * Verifies {@code token}'s signature against {@code issuer}'s published JWKS.
+     * Verifies {@code token}'s signature against {@code issuer}'s published JWKS or hosted Cognito
+     * user-pool key.
      *
+     * @return the non-empty set of {@code iss} claim values accepted for {@code issuer}. For a
+     *         hosted Cognito pool, this contains both the AWS-shaped issuer and the emulator's local
+     *         pool issuer; for external OIDC issuers, this is {@code Set.of(issuer)}.
      * @throws JwtVerificationException if the token is not RS256, the issuer's discovery/JWKS
      *                                   endpoints are unreachable or malformed, no key matches the
      *                                   token's {@code kid}, or the signature does not verify.
      */
-    public void verify(String token, String issuer) throws JwtVerificationException {
+    public Set<String> verify(String token, String issuer) throws JwtVerificationException {
         if (issuer == null || issuer.isBlank()) {
             throw new JwtVerificationException("JWT authorizer has no configured issuer");
         }
@@ -176,6 +215,13 @@ public class JwtSignatureVerifier implements AutoCloseable {
             throw new JwtVerificationException("Token header has no kid");
         }
 
+        Optional<UserPool> hosted = hostedPool(issuer);
+        if (hosted.isPresent()) {
+            UserPool pool = hosted.get();
+            verifyHostedPool(parts, kid, pool, issuer);
+            return acceptedIssuers(pool, issuer);
+        }
+
         RSAPublicKey key = resolveKey(issuer, kid);
         if (key == null) {
             throw new JwtVerificationException(
@@ -185,16 +231,134 @@ public class JwtSignatureVerifier implements AutoCloseable {
         if (!signatureValid(parts[0] + "." + parts[1], parts[2], key)) {
             throw new JwtVerificationException("Token signature is invalid");
         }
+        return Set.of(issuer);
     }
 
     /**
-     * The key {@code issuer} publishes under {@code kid}, read from its discovery document's
-     * {@code jwks_uri}, or empty when it publishes none under that id.
+     * The key {@code issuer} publishes under {@code kid}, read from the hosted pool or its discovery
+     * document's {@code jwks_uri}, or empty when it publishes none under that id.
      *
      * @throws JwtVerificationException if the discovery document or the key set cannot be fetched.
      */
     public Optional<RSAPublicKey> signingKey(String issuer, String kid) throws JwtVerificationException {
+        if (issuer != null && !issuer.isBlank() && kid != null && !kid.isBlank()) {
+            Optional<UserPool> hosted = hostedPool(issuer);
+            if (hosted.isPresent()) {
+                UserPool pool = hosted.get();
+                try {
+                    String keyId = cognitoService.getSigningKeyId(pool);
+                    if (kid.equals(keyId)) {
+                        return Optional.ofNullable(cognitoService.getSigningPublicKey(pool));
+                    }
+                    return Optional.empty();
+                } catch (RuntimeException e) {
+                    throw new JwtVerificationException(
+                            "Could not load the signing key for issuer " + issuer, e);
+                }
+            }
+        }
         return Optional.ofNullable(resolveKey(issuer, kid));
+    }
+
+    private Optional<UserPool> hostedPool(String issuer) {
+        if (cognitoService == null) {
+            return Optional.empty();
+        }
+        String normalized = issuer.replaceAll("/+$", "");
+        Optional<String> awsPoolId = CognitoAwsIssuer.poolId(normalized);
+        if (awsPoolId.isPresent()) {
+            Optional<UserPool> pool = lookupHostedPool(awsPoolId.get());
+            if (pool.isPresent()) {
+                String canonical = cognitoService.getIssuer(pool.get().getId());
+                if (canonical == null || sameAwsIssuer(normalized, canonical)) {
+                    return pool;
+                }
+            }
+            return Optional.empty();
+        }
+        Optional<String> localPoolId = singleSegmentPath(normalized);
+        if (localPoolId.isPresent() && normalized.equals(cognitoService.getLocalIssuer(localPoolId.get()))) {
+            return lookupHostedPool(localPoolId.get());
+        }
+        return Optional.empty();
+    }
+
+    private Optional<UserPool> lookupHostedPool(String poolId) {
+        try {
+            return Optional.ofNullable(cognitoService.describeUserPool(poolId));
+        } catch (AwsException expected) {
+            // Not a pool this emulator hosts. The caller falls back to HTTP discovery/JWKS.
+            return Optional.empty();
+        }
+    }
+
+    private static Optional<String> singleSegmentPath(String normalizedIssuer) {
+        URI uri;
+        try {
+            uri = URI.create(normalizedIssuer);
+        } catch (IllegalArgumentException e) {
+            return Optional.empty();
+        }
+        if (uri.getHost() == null || uri.getHost().isBlank() || uri.getUserInfo() != null
+                || uri.getRawQuery() != null || uri.getFragment() != null) {
+            return Optional.empty();
+        }
+        String path = uri.getPath();
+        if (path == null || path.length() < 2 || path.charAt(0) != '/') {
+            return Optional.empty();
+        }
+        String segment = path.substring(1);
+        if (segment.isBlank() || segment.indexOf('/') >= 0) {
+            return Optional.empty();
+        }
+        return Optional.of(segment);
+    }
+
+    private static boolean sameAwsIssuer(String left, String right) {
+        if (left.equals(right)) {
+            return true;
+        }
+        URI leftUri = URI.create(left);
+        URI rightUri = URI.create(right);
+        return leftUri.getScheme() != null && leftUri.getScheme().equalsIgnoreCase(rightUri.getScheme())
+                && leftUri.getHost() != null && leftUri.getHost().equalsIgnoreCase(rightUri.getHost())
+                && Objects.equals(leftUri.getPath(), rightUri.getPath());
+    }
+
+    private void verifyHostedPool(String[] parts, String kid, UserPool pool, String issuer)
+            throws JwtVerificationException {
+        String keyId;
+        RSAPublicKey key;
+        try {
+            keyId = cognitoService.getSigningKeyId(pool);
+            key = cognitoService.getSigningPublicKey(pool);
+        } catch (RuntimeException e) {
+            throw new JwtVerificationException(
+                    "Could not load the signing key for issuer " + issuer, e);
+        }
+        if (keyId == null || keyId.isBlank() || key == null || !keyId.equals(kid)) {
+            throw new JwtVerificationException(
+                    "No JWKS key matches kid '" + kid + "' for issuer " + issuer);
+        }
+        if (!signatureValid(parts[0] + "." + parts[1], parts[2], key)) {
+            throw new JwtVerificationException("Token signature is invalid");
+        }
+    }
+
+    private Set<String> acceptedIssuers(UserPool pool, String configuredIssuer) {
+        Set<String> accepted = new LinkedHashSet<>();
+        String awsIssuer = cognitoService.getIssuer(pool.getId());
+        if (awsIssuer != null && !awsIssuer.isBlank()) {
+            accepted.add(awsIssuer);
+        }
+        String localIssuer = cognitoService.getLocalIssuer(pool.getId());
+        if (localIssuer != null && !localIssuer.isBlank()) {
+            accepted.add(localIssuer);
+        }
+        if (accepted.isEmpty()) {
+            accepted.add(configuredIssuer);
+        }
+        return Set.copyOf(accepted);
     }
 
     private RSAPublicKey resolveKey(String issuer, String kid) throws JwtVerificationException {

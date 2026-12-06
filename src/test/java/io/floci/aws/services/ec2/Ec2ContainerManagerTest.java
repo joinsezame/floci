@@ -2992,6 +2992,33 @@ class Ec2ContainerManagerTest {
         verify(harness.dockerClient, never()).copyArchiveToContainerCmd(TEST_CONTAINER_ID);
     }
 
+    @Test
+    void aRebootWaitsForTheLaunchUserDataInsteadOfCuttingItShort() throws Exception {
+        // The instance reports running before its user data finishes. A reboot right then (as a
+        // deployer that reboots on every reconcile issues) restarted the container mid-script, so
+        // a hosted guest never got its service; the restart now waits for the bring-up.
+        LaunchHarness harness = launchHarness();
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        InspectContainerResponse withIp = inspectResponse("172.18.0.21");
+        when(harness.dockerClient.inspectContainerCmd(TEST_CONTAINER_ID)).thenReturn(inspect);
+        when(inspect.exec()).thenReturn(withIp);
+        CountDownLatch userDataStarted = new CountDownLatch(1);
+        CountDownLatch finishUserData = new CountDownLatch(1);
+        harness.stubSuccessfulExecs(userDataStarted, finishUserData);
+        RestartContainerCmd restart = mock(RestartContainerCmd.class);
+        when(harness.dockerClient.restartContainerCmd(TEST_CONTAINER_ID)).thenReturn(restart);
+        Instance instance = instance("i-reboot-during-userdata");
+        instance.setUserData("#!/bin/sh\necho ready\n");
+
+        harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
+        assertTrue(userDataStarted.await(5, TimeUnit.SECONDS));
+        harness.manager.reboot(instance);
+
+        verify(restart, after(300).never()).exec();
+        finishUserData.countDown();
+        verify(restart, timeout(5000)).exec();
+    }
+
     private static final String[] SSHD_INSTALL_PROBE_CMD = {"sh", "-c",
             "unset LD_LIBRARY_PATH PYTHONPATH PYTHONHOME;"
             + "if ! command -v sshd >/dev/null 2>&1 || ! command -v scp >/dev/null 2>&1; then"

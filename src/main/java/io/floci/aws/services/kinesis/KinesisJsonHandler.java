@@ -83,6 +83,9 @@ public class KinesisJsonHandler {
             case "TagResource" -> () -> handleTagResource(request, region);
             case "UntagResource" -> () -> handleUntagResource(request, region);
             case "ListTagsForResource" -> () -> handleListTagsForResource(request, region);
+            case "GetResourcePolicy" -> () -> handleGetResourcePolicy(request, region);
+            case "PutResourcePolicy" -> () -> handlePutResourcePolicy(request, region);
+            case "DeleteResourcePolicy" -> () -> handleDeleteResourcePolicy(request, region);
             case "StartStreamEncryption" -> () -> handleStartStreamEncryption(request, region);
             case "StopStreamEncryption" -> () -> handleStopStreamEncryption(request, region);
             case "SplitShard" -> () -> handleSplitShard(request, region);
@@ -525,6 +528,26 @@ public class KinesisJsonHandler {
         ObjectNode response = objectMapper.createObjectNode();
         response.set("Tags", tagsToArray(tags));
         return Response.ok(response).build();
+    }
+
+    private Response handleGetResourcePolicy(JsonNode request, String region) {
+        String policy = service.getResourcePolicy(JsonNodes.asText(request.path("ResourceARN"), null), region);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("Policy", policy);
+        return Response.ok(response).build();
+    }
+
+    private Response handlePutResourcePolicy(JsonNode request, String region) {
+        service.putResourcePolicy(
+                JsonNodes.asText(request.path("ResourceARN"), null),
+                JsonNodes.asText(request.path("Policy"), null),
+                region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    private Response handleDeleteResourcePolicy(JsonNode request, String region) {
+        service.deleteResourcePolicy(JsonNodes.asText(request.path("ResourceARN"), null), region);
+        return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private ArrayNode tagsToArray(Map<String, String> tags) {

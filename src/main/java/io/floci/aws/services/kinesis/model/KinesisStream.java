@@ -31,6 +31,7 @@ public class KinesisStream {
     private String keyId;
     private String streamMode = "PROVISIONED";
     private Set<String> enhancedMonitoringMetrics = new HashSet<>();
+    private String resourcePolicy;
     // AWS's default; streams persisted before this field existed read as the default too.
     private int maxRecordSizeInKiB = 1024;
     /**
@@ -103,6 +104,9 @@ public class KinesisStream {
 
     public Set<String> getEnhancedMonitoringMetrics() { return enhancedMonitoringMetrics; }
     public void setEnhancedMonitoringMetrics(Set<String> enhancedMonitoringMetrics) { this.enhancedMonitoringMetrics = enhancedMonitoringMetrics; }
+
+    public String getResourcePolicy() { return resourcePolicy; }
+    public void setResourcePolicy(String resourcePolicy) { this.resourcePolicy = resourcePolicy; }
 
     public List<Instant> getShardCountUpdateTimestamps() { return shardCountUpdateTimestamps; }
     public void setShardCountUpdateTimestamps(List<Instant> shardCountUpdateTimestamps) {

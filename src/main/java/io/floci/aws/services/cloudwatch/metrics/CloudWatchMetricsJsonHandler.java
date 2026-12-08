@@ -113,6 +113,7 @@ public class CloudWatchMetricsJsonHandler {
             case "SetAlarmState" -> handleSetAlarmState(request, region);
             case "DescribeAlarmHistory" -> handleDescribeAlarmHistory(request, region);
             case "DescribeAlarmContributors" -> handleDescribeAlarmContributors(request, region);
+            case "DescribeInsightRules" -> handleDescribeInsightRules(request, region);
             case "ListTagsForResource" -> handleListTagsForResource(request, region);
             case "TagResource" -> handleTagResource(request, region);
             case "UntagResource" -> handleUntagResource(request, region);
@@ -903,6 +904,28 @@ public class CloudWatchMetricsJsonHandler {
         if (!stream.getStatisticsConfigurations().isEmpty()) {
             response.set("StatisticsConfigurations",
                     statisticsConfigurationsNode(stream.getStatisticsConfigurations()));
+        }
+        return Response.ok(response).build();
+    }
+
+    private Response handleDescribeInsightRules(JsonNode request, String region) {
+        Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", "InvalidParameterValue");
+        String nextToken = Pagination.parseNextToken(request, "NextToken", "InvalidParameterValue");
+        PaginatedResult<CloudWatchMetricsService.InsightRule> page =
+                metricsService.describeInsightRules(maxResults, nextToken, region);
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode rules = response.putArray("InsightRules");
+        for (CloudWatchMetricsService.InsightRule rule : page.items()) {
+            rules.addObject()
+                    .put("Name", rule.name())
+                    .put("State", rule.state())
+                    .put("Schema", rule.schema())
+                    .put("Definition", rule.definition())
+                    .put("ManagedRule", rule.managedRule())
+                    .put("ApplyOnTransformedLogs", rule.applyOnTransformedLogs());
+        }
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
         }
         return Response.ok(response).build();
     }

@@ -367,6 +367,21 @@ public class CloudWatchMetricsService implements Resettable {
         return new ArrayList<>(deduped.values());
     }
 
+    public record InsightRule(String name, String state, String schema, String definition,
+                              boolean managedRule, boolean applyOnTransformedLogs) {}
+
+    public PaginatedResult<InsightRule> describeInsightRules(Integer maxResults, String nextToken, String region) {
+        if (maxResults != null && (maxResults < 1 || maxResults > 500)) {
+            throw CloudWatchMetricsException.invalidParameterValue("MaxResults must be between 1 and 500.");
+        }
+        int pageSize = maxResults != null ? maxResults : 500;
+        String accountId = metricStore instanceof AccountAwareStorageBackend<?> aware
+                ? aware.accountId() : regionResolver.getAccountId();
+        return Pagination.paginate(List.of(), InsightRule::name, pageSize, nextToken,
+                "cloudwatch-describe-insight-rules-" + accountId + "-" + region,
+                token -> CloudWatchMetricsException.invalidParameterValue("Invalid NextToken."));
+    }
+
     public PaginatedResult<MetricIdentity> listMetricsPage(String namespace, String metricName,
                                                             List<Dimension> dimensions, String nextToken,
                                                             String region) {

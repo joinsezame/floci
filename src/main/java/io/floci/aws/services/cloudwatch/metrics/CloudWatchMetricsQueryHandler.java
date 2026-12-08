@@ -93,6 +93,7 @@ public class CloudWatchMetricsQueryHandler {
             case "SetAlarmState" -> handleSetAlarmState(params, region);
             case "DescribeAlarmHistory" -> handleDescribeAlarmHistory(params, region);
             case "DescribeAlarmContributors" -> handleDescribeAlarmContributors(params, region);
+            case "DescribeInsightRules" -> handleDescribeInsightRules(params, region);
             case "ListTagsForResource" -> handleListTagsForResource(params, region);
             case "TagResource" -> handleTagResource(params, region);
             case "UntagResource" -> handleUntagResource(params, region);
@@ -608,6 +609,28 @@ public class CloudWatchMetricsQueryHandler {
         appendStreamFilters(xml, "ExcludeFilters", stream.getExcludeFilters());
         appendStatisticsConfigurations(xml, stream.getStatisticsConfigurations());
         return Response.ok(AwsQueryResponse.envelope("GetMetricStream", null, xml.build())).build();
+    }
+
+    private Response handleDescribeInsightRules(MultivaluedMap<String, String> params, String region) {
+        PaginatedResult<CloudWatchMetricsService.InsightRule> page = metricsService.describeInsightRules(
+                Pagination.parseMaxResults(params.getFirst("MaxResults"), "InvalidParameterValue"),
+                params.getFirst("NextToken"), region);
+        XmlBuilder xml = new XmlBuilder().start("InsightRules");
+        for (CloudWatchMetricsService.InsightRule rule : page.items()) {
+            xml.start("member")
+                    .elem("Name", rule.name())
+                    .elem("State", rule.state())
+                    .elem("Schema", rule.schema())
+                    .elem("Definition", rule.definition())
+                    .elem("ManagedRule", rule.managedRule())
+                    .elem("ApplyOnTransformedLogs", rule.applyOnTransformedLogs())
+                    .end("member");
+        }
+        xml.end("InsightRules");
+        if (page.nextToken() != null) {
+            xml.elem("NextToken", page.nextToken());
+        }
+        return Response.ok(AwsQueryResponse.envelope("DescribeInsightRules", null, xml.build())).build();
     }
 
     private Response handleListMetricStreams(MultivaluedMap<String, String> params, String region) {
